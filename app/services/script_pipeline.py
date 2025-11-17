@@ -47,9 +47,12 @@ def process_script_in_db(db: Session, script: models.Script):
         ML_EPISODE_THRESHOLD = 0.7  # подбери по ощущениям
 
         for cat, data in per_class.items():
-            # 1) keyword-эпизоды
-            if data["episodes"]:
-                for ep in data["episodes"]:
+            episodes = data["episodes"]
+            episode_max = data["episode_max"]
+
+            # 1) keyword-эпизоды (есть хотя бы один эпизод)
+            if episodes:
+                for ep in episodes:
                     frag = ep.get("snippet") or db_scene.text
                     crud.create_violation(
                         db,
@@ -59,9 +62,18 @@ def process_script_in_db(db: Session, script: models.Script):
                         severity=data["severity"],
                         probability=data["final_proba"],
                     )
-            # 2) fallback для чисто ML-эпизодов
-            elif data["episode_max"] >= ML_EPISODE_THRESHOLD and data["severity"] != "None":
-                frag = db_scene.text[:500]  # простой вариант: начало сцены
+
+            # 2) fallback для чисто ML-эпизодов:
+            #    эпизоды в epi есть (episode_max высокий), но episodes пустой
+            elif episode_max >= ML_EPISODE_THRESHOLD and data["severity"] != "None":
+                # пробуем взять лучший эпизод, если вдруг episodes всё-таки есть,
+                # иначе оставляем старый вариант с началом сцены
+                if episodes:
+                    best_ep = max(episodes, key=lambda e: float(e.get("weight", 0.0)))
+                    frag = (best_ep.get("snippet") or db_scene.text).strip()
+                else:
+                    frag = db_scene.text[:500]
+
                 crud.create_violation(
                     db,
                     scene_id=db_scene.scene_id,

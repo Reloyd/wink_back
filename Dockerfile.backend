@@ -1,0 +1,22 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# системные зависимости (для psycopg2, reportlab и т.п.)
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# зависимости проекта
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# исходники
+COPY . .
+
+# порт FastAPI
+EXPOSE 8000
+
+# запуск через shell-скрипт, чтобы поднять и API, и воркер
+CMD ["bash", "-c", "python worker.py & uvicorn app.main:app --host 0.0.0.0 --port 8000"]
