@@ -20,6 +20,7 @@ from app.api.schemas import (
 )
 from app.services.script_pipeline import process_script_in_db
 from app.services.report import get_report_path
+from app.services.recommendations import auto_recommendation, auto_justification
 
 
 router = APIRouter(prefix="/script", tags=["script"])
@@ -61,12 +62,14 @@ async def upload_script(
             file_type=ext.lstrip("."),
         )
     else:
-        # если сценарий уже есть, можно сбросить статус и processed, если хочешь переанализировать
-        script.status = "new"
-        script.processed = False
-        script.age_category = None
-        db.commit()
-        db.refresh(script)
+        if script.status == "done":
+            return ScriptUploadResponse(
+                script_id=script.script_id,
+                title=script.title,
+                rating=script.age_category,
+                processed=script.processed,
+                status=script.status,
+            )
 
     return ScriptUploadResponse(
         script_id=script.script_id,
@@ -89,10 +92,15 @@ SEVERITY_ORDER = ["None", "Mild", "Moderate", "Severe"]
 
 @router.get("/{script_id}/analysis", response_model=ScriptAnalysisResponse)
 def get_script_analysis(script_id: int, db: Session = Depends(get_db)):
-    script = db.query(models.Script).filter(models.Script.script_id == script_id).first()
+    script = (
+        db.query(models.Script)
+        .filter(models.Script.script_id == script_id)
+        .first()
+    )
     if not script:
         raise HTTPException(status_code=404, detail="Script not found")
 
+    # пока анализ не закончен — отдаём пустые категории
     if script.status in ("new", "processing"):
         return ScriptAnalysisResponse(
             script_id=script_id,
@@ -102,8 +110,8 @@ def get_script_analysis(script_id: int, db: Session = Depends(get_db)):
             categories=[],
         )
 
+    # в случае ошибки тоже без категорий
     if script.status == "error":
-        # можно отдать rating=None и пустые категории или специальное сообщение
         return ScriptAnalysisResponse(
             script_id=script_id,
             title=script.title,
@@ -112,15 +120,17 @@ def get_script_analysis(script_id: int, db: Session = Depends(get_db)):
             categories=[],
         )
 
+    # status == 'done': загружаем все violations + сцены
     violations = (
         db.query(models.Violation, models.Scene)
         .join(models.Scene, models.Violation.scene_id == models.Scene.scene_id)
         .filter(models.Scene.script_id == script_id)
+        .order_by(models.Scene.scene_number)
         .all()
     )
 
     if not violations:
-        # анализ завершен, но нарушений нет
+        # скрипт обработан, но нарушений нет
         return ScriptAnalysisResponse(
             script_id=script_id,
             title=script.title,
@@ -129,32 +139,66 @@ def get_script_analysis(script_id: int, db: Session = Depends(get_db)):
             categories=[],
         )
 
-    # группируем по category
-    grouped = defaultdict(list)
+    # сгруппируем по категории
+    grouped: dict[str, list[tuple[models.Violation, models.Scene]]] = defaultdict(list)
+    violation_ids: list[int] = []
     for v, scene in violations:
         grouped[v.category].append((v, scene))
+        violation_ids.append(v.violation_id)
 
-    total_occ = sum(len(vs) for vs in grouped.values())
+    # заранее достанем feedback по всем нарушениям
+    feedback_map = crud.get_feedback_for_violations(db, violation_ids)
+
+    total_occ = sum(len(vs) for vs in grouped.values()) or 1
 
     categories_out: list[CategoryAnalysis] = []
     cat_id = 1
     occ_id = 1
 
-    for cat, vs in grouped.items():
-        severities = [v.severity for v, _ in vs]
-        # выбираем максимальную severity по категории
-        max_sev = max(severities, key=lambda s: SEVERITY_ORDER.index(s))
+    # идём по фиксированному набору категорий, чтобы вернуть все
+    for cat, label in CATEGORY_LABELS.items():
+        vs = grouped.get(cat, [])
+
+        if vs:
+            severities = [v.severity for v, _ in vs]
+            max_sev = max(severities, key=lambda s: SEVERITY_ORDER.index(s))
+            occ_count = len(vs)
+            perc = round(occ_count * 100 / total_occ, 2)
+        else:
+            max_sev = "None"
+            occ_count = 0
+            perc = 0.0
 
         occ_list: list[Occurrence] = []
+
         for v, scene in vs:
+            # достанем уже сохранённый feedback (если есть)
+            fb_items = feedback_map.get(v.violation_id, [])
+            rec_text = None
+            just_text = None
+            for fb in fb_items:
+                if fb.type == "recommendation" and not rec_text:
+                    rec_text = fb.comment
+                elif fb.type == "justification" and not just_text:
+                    just_text = fb.comment
+
+            # если нет — генерируем и сохраняем
+            if rec_text is None:
+                rec_text = auto_recommendation(v.category, v.severity)
+                crud.create_feedback(db, v.violation_id, "recommendation", rec_text)
+            if just_text is None:
+                just_text = auto_justification(v.category, v.severity)
+                crud.create_feedback(db, v.violation_id, "justification", just_text)
+
             occ_list.append(
                 Occurrence(
                     id=occ_id,
                     category_id=cat_id,
                     severity=v.severity,
-                    description=v.scene_fragment,
+                    description=v.scene_fragment or "",
                     scene_number=scene.scene_number,
-                    recommendation=None,  # можно заполнить позже через rules.py
+                    recommendation=rec_text,
+                    justification=just_text,
                 )
             )
             occ_id += 1
@@ -163,10 +207,10 @@ def get_script_analysis(script_id: int, db: Session = Depends(get_db)):
             CategoryAnalysis(
                 id=cat_id,
                 type=cat,
-                label=CATEGORY_LABELS.get(cat, cat),
+                label=label,
                 severity=max_sev,
-                occurrences_count=len(vs),
-                percentage=round(len(vs) * 100 / total_occ, 2),
+                occurrences_count=occ_count,
+                percentage=perc,
                 occurrences=occ_list,
             )
         )

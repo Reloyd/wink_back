@@ -22,6 +22,7 @@ class Occurrence(BaseModel):
     description: str
     scene_number: int
     recommendation: Optional[str] = None
+    justification: Optional[str] = None
 
 
 class CategoryAnalysis(BaseModel):

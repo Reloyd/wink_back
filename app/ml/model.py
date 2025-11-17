@@ -311,7 +311,6 @@ def analyze_scene(scene_text: str) -> dict:
     }
     return per_class
 
-
 # ===== Возраст по сцене и агрегирование =====
 
 def age_from_scene(per_class: dict) -> str:

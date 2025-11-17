@@ -70,7 +70,7 @@ class Feedback(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     violation_id = Column(Integer, ForeignKey("violations.violation_id"), nullable=False)
-    type = Column(String, nullable=False)    # 'false_positive', 'false_negative', 'note', ...
+    type = Column(String, nullable=False)   
     comment = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 

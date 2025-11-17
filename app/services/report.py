@@ -14,7 +14,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Flowable
 from reportlab.lib import colors
 
-from app.db import models
+from app.db import models, crud
+from app.services.recommendations import auto_recommendation, auto_justification
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 REPORTS_DIR = BASE_DIR / "reports"
@@ -93,6 +94,9 @@ def generate_report_for_script(db: Session, script: models.Script) -> Path:
         .order_by(models.Scene.scene_number)
         .all()
     )
+
+    violation_ids = [v.violation_id for v, _ in violations]
+    feedback_map = crud.get_feedback_for_violations(db, violation_ids)
 
     cat_counts = Counter()
     for v, _ in violations:
@@ -229,9 +233,41 @@ def generate_report_for_script(db: Session, script: models.Script) -> Path:
             story.append(Paragraph(f"Категория: {v.category}", normal))
             story.append(Paragraph(f"<b>Степень:</b> {v.severity}", normal))
             if v.probability is not None:
-                story.append(Paragraph(f"Вероятность: {v.probability:.3f}", small_style))
+                story.append(
+                    Paragraph(f"Вероятность: {v.probability:.3f}", small_style)
+                )
             story.append(Paragraph("Фрагмент:", normal))
             story.append(Paragraph(frag, small_style))
+
+            # --- новые блоки: рекомендации и причины ---
+            fb_items = feedback_map.get(v.violation_id, [])
+            rec_text = None
+            just_text = None
+            for fb in fb_items:
+                if fb.type == "recommendation" and not rec_text:
+                    rec_text = fb.comment
+                elif fb.type == "justification" and not just_text:
+                    just_text = fb.comment
+
+            if rec_text is None:
+                rec_text = auto_recommendation(v.category, v.severity)
+            if just_text is None:
+                just_text = auto_justification(v.category, v.severity)
+
+            # если вдруг по какой-то причине фидбэка нет (старые данные) —
+            # можно оставить эти блоки пустыми или подставить дефолтные тексты
+            if rec_text:
+                story.append(
+                    Paragraph(f"<b>Рекомендация:</b> {rec_text}", small_style)
+                )
+            if just_text:
+                story.append(
+                    Paragraph(
+                        f"<b>Причина повышения рейтинга:</b> {just_text}",
+                        small_style,
+                    )
+                )
+
             story.append(Spacer(1, 2 * mm))
 
     doc = SimpleDocTemplate(

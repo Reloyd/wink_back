@@ -98,3 +98,32 @@ def mark_script_error(db: Session, script: models.Script, error_message: str | N
     db.refresh(script)
     # по желанию можно завести отдельное поле для error_message
     return script
+
+def get_feedback_for_violations(
+    db: Session, violation_ids: list[int]
+) -> dict[int, list[models.Feedback]]:
+    if not violation_ids:
+        return {}
+    rows = (
+        db.query(models.Feedback)
+        .filter(models.Feedback.violation_id.in_(violation_ids))
+        .all()
+    )
+    result: dict[int, list[models.Feedback]] = {}
+    for fb in rows:
+        result.setdefault(fb.violation_id, []).append(fb)
+    return result
+
+
+def create_feedback(
+    db: Session, violation_id: int, fb_type: str, comment: str
+) -> models.Feedback:
+    fb = models.Feedback(
+        violation_id=violation_id,
+        type=fb_type,
+        comment=comment,
+    )
+    db.add(fb)
+    db.commit()
+    db.refresh(fb)
+    return fb
